@@ -81,7 +81,7 @@ func NewBridge(ch *NativeChannel) *Bridge {
 var errDisconnected = &APIError{Code: "PIXLIXIR_NOT_CONNECTED", Message: "Pixlixir is not connected. Is Chrome running with the Local API switched on?"}
 
 // Request sends one operation and waits for its answer or the timeout.
-func (b *Bridge) Request(op string, params map[string]string, timeout time.Duration) (*Reply, error) {
+func (b *Bridge) Request(op string, params map[string]string, body json.RawMessage, timeout time.Duration) (*Reply, error) {
 	// Paragraph: register the request before sending, so a fast answer is not lost.
 	b.mu.Lock()
 	if b.closed {
@@ -95,7 +95,11 @@ func (b *Bridge) Request(op string, params map[string]string, timeout time.Durat
 	b.mu.Unlock()
 
 	// Paragraph: send it, then wait.
-	if err := b.ch.Write(map[string]any{"type": "request", "id": id, "op": op, "params": params}); err != nil {
+	msg := map[string]any{"type": "request", "id": id, "op": op, "params": params}
+	if body != nil {
+		msg["body"] = body
+	}
+	if err := b.ch.Write(msg); err != nil {
 		b.forget(id)
 		return nil, &APIError{Code: "PIXLIXIR_NOT_CONNECTED", Message: fmt.Sprintf("Could not reach Pixlixir: %v", err)}
 	}

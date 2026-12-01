@@ -23,11 +23,18 @@ stays inside the Photos tab (ADR-0001), so any API has to go through Pixlixir.
    route on as an operation with its parameters as strings. Pixlixir checks every operation and
    parameter (`api-service.ts`, zod), so the rules live in one place.
 3. **Messages** (JSON, each framed by a 4-byte little-endian length):
-   - helper → Pixlixir: `hello` (version), `listening`, `listenFailed` (`PORT_IN_USE`, ...), `request` (id, op, params);
+   - helper → Pixlixir: `hello` (version), `listening`, `listenFailed` (`PORT_IN_USE`, ...), `request` (id, op, params,
+     and for a POST its JSON `body`, at most 64 KB, checked only for being JSON);
    - Pixlixir → helper: `config` (port, key) first, then `response` (id, json or error), or for a file a
      `response` with a `binary` header followed by numbered `chunk`s of 4 MB, base64.
-4. **Read-only.** Status, find by file name, item details, original (photos), thumbnail, library pages,
-   albums and album pages. The contract is `docs/api/openapi.yaml`.
+4. **Reads, and one change.** Status, find by file name, item details, original (photos), thumbnail,
+   library pages, albums and album pages. The contract is `docs/api/openapi.yaml`.
+   *Amended 2026-12-01:* `POST /v1/items/dates` changes capture dates (a day keeping the time of day
+   and offset, or an exact time), up to 100 per call, in place through the same writer and read-back
+   as the Wrong dates fix (`date-applier.ts`). It answers `403 CHANGES_OFF` unless **Allow date
+   changes** is ticked in Settings (off by default, kept with the API's settings), because the key
+   alone should not be enough to change a library. Every item is read before any is written; the
+   answer gives each item's time before and after, so a caller can undo. MCP stays read-only.
 5. **Find by file name** uses Google's own search (`EzkLib`), then reads each result's real file name
    (`EWgK9e`) and keeps those that match (exact ignoring case, extension optional; prefix; contains).
    At most 3 pages of 100 per request.

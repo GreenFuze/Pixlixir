@@ -2,8 +2,9 @@
 
 `pixlixir-helper mcp` is an MCP server over stdio. It is the same program as the Local API helper,
 and a client of that API: it needs no key and no address, because it reads them from the helper's
-private connection file each time (a new key in Settings needs no change here). Read-only; the
-only thing it writes is downloaded files, into folders you allow.
+private connection file each time (a new key in Settings needs no change here). Read-only, even
+when the Local API allows date changes; the only thing it writes is downloaded files, into folders
+you allow.
 
 ## Set up
 

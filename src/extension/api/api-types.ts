@@ -7,7 +7,7 @@ import type { AccountRef, AlbumRef, GeoPoint, ItemDetails, LibraryItem, MediaTyp
 import { itemWebUrl } from "../../gphotos/adapter.js";
 import { ErrorCode, PixError } from "../../shared/errors.js";
 
-export const API_VERSION = "1.0.0";
+export const API_VERSION = "1.2.0";
 
 export type ApiErrorCode =
   | "BAD_REQUEST"
@@ -17,6 +17,7 @@ export type ApiErrorCode =
   | "ACCOUNT_REQUIRED"
   | "RATE_LIMITED"
   | "NOT_SUPPORTED"
+  | "CHANGES_OFF"
   | "NO_PHOTOS_TAB"
   | "PIXLIXIR_NOT_CONNECTED"
   | "GOOGLE_ERROR"
@@ -51,6 +52,7 @@ export class ApiError extends Error {
         return new ApiError("BAD_REQUEST", err.message, err.details ?? {});
       case ErrorCode.RpcEnvelopeMissing:
         return lookup ? new ApiError("NOT_FOUND", "No such item or album in this account.", err.details ?? {}) : new ApiError("GOOGLE_ERROR", err.message, err.details ?? {});
+      case ErrorCode.DateNotApplied:
       case ErrorCode.RpcHttpError:
       case ErrorCode.RpcUnexpectedShape:
       case ErrorCode.MediaFetchFailed:

@@ -21,12 +21,13 @@ const testKey = "k3y-k3y-k3y-k3y-k3y-k3y-k3y-k3y-k3y"
 type fakeRequester struct {
 	op     string
 	params map[string]string
+	body   json.RawMessage
 	reply  *Reply
 	err    error
 }
 
-func (f *fakeRequester) Request(op string, params map[string]string, _ time.Duration) (*Reply, error) {
-	f.op, f.params = op, params
+func (f *fakeRequester) Request(op string, params map[string]string, body json.RawMessage, _ time.Duration) (*Reply, error) {
+	f.op, f.params, f.body = op, params, body
 	return f.reply, f.err
 }
 
@@ -101,6 +102,57 @@ func TestRoutesBecomeOperationsWithTheirParameters(t *testing.T) {
 	}
 	if w := call(t, s, "/v1/nothing", nil); w.Code != 404 {
 		t.Fatalf("an unknown path gave %d", w.Code)
+	}
+}
+
+func post(t *testing.T, s *Server, path, contentType, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	r := httptest.NewRequest("POST", "http://127.0.0.1:8765"+path, strings.NewReader(body))
+	r.Host = "127.0.0.1:8765"
+	r.Header.Set("Authorization", "Bearer "+testKey)
+	r.Header.Set("Content-Type", contentType)
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, r)
+	return w
+}
+
+func TestDateChangesPassTheirJSONBodyOn(t *testing.T) {
+	f := &fakeRequester{reply: &Reply{JSON: json.RawMessage(`{"items":[]}`)}}
+	s := NewServer(testKey, 8765, f)
+	body := `{"items":[{"mediaKey":"AF1QipKEY10000000","date":"2008-04-16"}]}`
+	w := post(t, s, "/v1/items/dates?account=me@example.com", "application/json; charset=utf-8", body)
+	if w.Code != 200 || f.op != "items.setDates" || string(f.body) != body || f.params["account"] != "me@example.com" {
+		t.Fatalf("got %d %s %v %s", w.Code, f.op, f.params, f.body)
+	}
+
+	// Paragraph: not JSON, too big, or not declared as JSON: refused here, never sent on.
+	f.op = ""
+	cases := map[string][2]string{
+		"text body":  {"text/plain", body},
+		"bad json":   {"application/json", `{"items":`},
+		"too big":    {"application/json", `{"pad":"` + strings.Repeat("x", maxBody) + `"}`},
+		"no headers": {"", body},
+	}
+	for name, c := range cases {
+		if w := post(t, s, "/v1/items/dates", c[0], c[1]); w.Code != 400 {
+			t.Errorf("%s: got %d %s", name, w.Code, w.Body.String())
+		}
+	}
+	if f.op != "" {
+		t.Errorf("a refused body reached Pixlixir: %s", f.op)
+	}
+
+	// Paragraph: switched off in Pixlixir: forbidden.
+	f.err = &APIError{Code: "CHANGES_OFF", Message: "tick it"}
+	if w := post(t, s, "/v1/items/dates", "application/json", body); w.Code != 403 {
+		t.Fatalf("changes off gave %d", w.Code)
+	}
+
+	// Paragraph: reading routes send no body.
+	f.err = nil
+	call(t, s, "/v1/items/AF1QipKEY10000000", nil)
+	if f.op != "items.get" || f.body != nil {
+		t.Fatalf("a GET carried a body: %s %s", f.op, f.body)
 	}
 }
 

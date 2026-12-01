@@ -4,7 +4,7 @@
  * Switching the API on asks Chrome to start the helper through native messaging; Chrome joins the
  * helper's standard input and output to a port here. Each message is JSON:
  *   helper -> Pixlixir: {type:"hello", version} | {type:"listening", port} | {type:"listenFailed", code, message}
- *                       | {type:"request", id, op, params}
+ *                       | {type:"request", id, op, params, body?}   (body: a POST's JSON, at most 64 KB)
  *   Pixlixir -> helper: {type:"config", port, key, pixlixirVersion}
  *                       | {type:"response", id, ok:true, json} | {type:"response", id, ok:false, error}
  *                       | {type:"response", id, ok:true, binary:{mimeType, fileName, size}} then {type:"chunk", id, seq, data, last}
@@ -26,6 +26,8 @@ export interface ApiConfig {
   enabled: boolean;
   port: number;
   key: string;
+  /** Programs may change capture dates; off by default. */
+  allowChanges: boolean;
 }
 
 export type ApiRunState = "off" | "starting" | "running" | "failed";
@@ -46,8 +48,8 @@ export class ApiConfigStore {
 
   async load(): Promise<ApiConfig> {
     const got = (await chrome.storage.local.get(ApiConfigStore.KEY))[ApiConfigStore.KEY] as Partial<ApiConfig> | undefined;
-    if (got?.key && typeof got.port === "number") return { enabled: got.enabled === true, port: got.port, key: got.key };
-    const fresh: ApiConfig = { enabled: false, port: ApiConfigStore.DEFAULT_PORT, key: ApiConfigStore.newKey() };
+    if (got?.key && typeof got.port === "number") return { enabled: got.enabled === true, port: got.port, key: got.key, allowChanges: got.allowChanges === true };
+    const fresh: ApiConfig = { enabled: false, port: ApiConfigStore.DEFAULT_PORT, key: ApiConfigStore.newKey(), allowChanges: false };
     await this.save(fresh);
     return fresh;
   }
@@ -66,7 +68,7 @@ const FromHelper = z.discriminatedUnion("type", [
   z.object({ type: z.literal("hello"), version: z.string().max(40) }),
   z.object({ type: z.literal("listening"), port: z.number().int() }),
   z.object({ type: z.literal("listenFailed"), code: z.string().max(40), message: z.string().max(500) }),
-  z.object({ type: z.literal("request"), id: z.number().int().nonnegative(), op: z.string().max(40), params: z.record(z.string(), z.string().max(4096)) }),
+  z.object({ type: z.literal("request"), id: z.number().int().nonnegative(), op: z.string().max(40), params: z.record(z.string(), z.string().max(4096)), body: z.unknown().optional() }),
 ]);
 
 export class NativeApiBridge {
@@ -119,6 +121,14 @@ export class NativeApiBridge {
     await this.store.save(config);
     if (config.enabled) await this.restart(config);
     else this.#state = this.#state && { ...this.#state, config };
+    return this.state();
+  }
+
+  /** Whether programs may change dates; takes effect on the next request, no restart. */
+  async setAllowChanges(allow: boolean): Promise<ApiState> {
+    const config = { ...(await this.store.load()), allowChanges: allow };
+    await this.store.save(config);
+    this.#state = this.#state && { ...this.#state, config };
     return this.state();
   }
 
@@ -180,7 +190,7 @@ export class NativeApiBridge {
         this.#state = { ...this.#state, state: "failed", problem: { code: msg.code, message: msg.message } };
         return;
       case "request":
-        await this.answer(port, msg.id, { op: msg.op, params: msg.params });
+        await this.answer(port, msg.id, { op: msg.op, params: msg.params, body: msg.body });
         return;
     }
   }

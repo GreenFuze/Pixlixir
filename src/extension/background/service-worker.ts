@@ -5,7 +5,7 @@
  * service-worker restarts.
  */
 
-import type { AccountRef, LibraryItem, Page } from "../../domain/types.js";
+import type { AccountRef, DateChange, LibraryItem, Page } from "../../domain/types.js";
 import { Base64 } from "../../shared/codec.js";
 import { ErrorCode, PixError } from "../../shared/errors.js";
 import { LocalApiService, type AccountDirectory, type ApiLibrary } from "../api/api-service.js";
@@ -119,6 +119,8 @@ class TabLibrary implements ApiLibrary {
     return { mimeType: type.split(";")[0]!, size: Number.isFinite(length) && length > 0 ? length : null, chunks };
   }
 
+  async setDates(changes: DateChange[]) { await this.call({ type: "photos.setDates", changes }); }
+
   async thumbnail(baseUrl: string, maxSide: number) {
     const r = await this.call({ type: "photos.thumbnail", baseUrl, maxSide });
     return { bytes: Base64.decode(r.bytesBase64), mimeType: r.mimeType };
@@ -190,6 +192,8 @@ class BackgroundRouter {
           return this.api.setPort(msg.port);
         case "api.newKey":
           return this.api.newKey();
+        case "api.setAllowChanges":
+          return this.api.setAllowChanges(msg.allow);
       }
     }
 
@@ -255,6 +259,7 @@ const tabs = new TabRegistry();
 const directory: AccountDirectory = { accounts: () => tabs.liveAccounts(), library: (account) => new TabLibrary(tabs, account.email) };
 const version = chrome.runtime.getManifest().version;
 const holder: { bridge: NativeApiBridge | null } = { bridge: null };
-const service = new LocalApiService(directory, { pixlixir: version, helper: () => holder.bridge?.helperVersion ?? null });
-holder.bridge = new NativeApiBridge(new ApiConfigStore(), service, version);
+const apiConfig = new ApiConfigStore();
+const service = new LocalApiService(directory, { pixlixir: version, helper: () => holder.bridge?.helperVersion ?? null }, { changesAllowed: async () => (await apiConfig.load()).allowChanges });
+holder.bridge = new NativeApiBridge(apiConfig, service, version);
 new BackgroundRouter(tabs, holder.bridge).register();

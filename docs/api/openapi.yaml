@@ -1,12 +1,13 @@
 openapi: 3.1.0
 info:
   title: Pixlixir Local API
-  version: 1.1.0
-  summary: Read-only access to your Google Photos library from programs on this computer.
+  version: 1.2.0
+  summary: Access to your Google Photos library from programs on this computer; reads, and date changes when allowed.
   description: |
     Pixlixir's Local API lets programs on the same computer read the Google Photos library of the
-    account signed in to Chrome, through the Pixlixir extension. It is **read-only**: nothing in the
-    library can be changed through it.
+    account signed in to Chrome, through the Pixlixir extension. It reads. The one change it can make
+    is to capture dates (`POST /v1/items/dates`), and only after **Allow date changes** is ticked in
+    Pixlixir Settings > Local API; it is off by default.
 
     **Turning it on.** Install the helper once (Pixlixir Settings > Local API shows the command), then
     switch **Local API** on in Settings. Settings shows the address and the key. The API answers only
@@ -330,6 +331,83 @@ paths:
         "503": { $ref: "#/components/responses/Unavailable" }
         "504": { $ref: "#/components/responses/Timeout" }
 
+  /v1/items/dates:
+    post:
+      tags: [Items]
+      operationId: setItemDates
+      summary: Change items' capture dates, in place.
+      description: |
+        Only when **Allow date changes** is ticked in Pixlixir Settings > Local API; otherwise
+        `403 CHANGES_OFF`. Up to 100 items per call. Each item gives exactly one of:
+
+        - `date` (`YYYY-MM-DD`): the item moves to that day where it was taken; its time of day and
+          offset stay.
+        - `takenAt` (RFC 3339 with an offset): the exact new time, and that offset.
+
+        Every item is read first, so an unknown item or a bad date stops the call before anything is
+        changed. Changes are made in place (albums, sharing and edits stay) and read back. An item
+        already at its new time is not written (`changed: false`). If a change does not stick, the call
+        fails with `502 GOOGLE_ERROR` and `details.changed` lists the items that were changed. Google
+        keeps whole seconds. Keep `before` from the answer to undo a change.
+      parameters:
+        - $ref: "#/components/parameters/Account"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [items]
+              additionalProperties: false
+              properties:
+                items:
+                  type: array
+                  minItems: 1
+                  maxItems: 100
+                  description: Each mediaKey at most once.
+                  items:
+                    oneOf:
+                      - type: object
+                        required: [mediaKey, date]
+                        additionalProperties: false
+                        properties:
+                          mediaKey: { type: string, minLength: 10, maxLength: 200 }
+                          date: { type: string, format: date, example: "2008-04-16" }
+                      - type: object
+                        required: [mediaKey, takenAt]
+                        additionalProperties: false
+                        properties:
+                          mediaKey: { type: string, minLength: 10, maxLength: 200 }
+                          takenAt: { type: string, format: date-time, example: "2008-04-16T19:30:00+03:00" }
+      responses:
+        "200":
+          description: Each item's capture time before and after, in the order given.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [mediaKey, fileName, before, after, changed]
+                      properties:
+                        mediaKey: { type: string }
+                        fileName: { type: [string, "null"] }
+                        before: { type: string, format: date-time }
+                        after: { type: string, format: date-time }
+                        changed: { type: boolean, description: False when the item already had this time. }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/ChangesOff" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/AccountRequired" }
+        "502": { $ref: "#/components/responses/GoogleError" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+        "504": { $ref: "#/components/responses/Timeout" }
+
 components:
   securitySchemes:
     bearerKey:
@@ -468,6 +546,7 @@ components:
             - ACCOUNT_REQUIRED
             - RATE_LIMITED
             - NOT_SUPPORTED
+            - CHANGES_OFF
             - NO_PHOTOS_TAB
             - PIXLIXIR_NOT_CONNECTED
             - GOOGLE_ERROR
@@ -485,6 +564,9 @@ components:
       content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
     Forbidden:
       description: The request came from a web page (`FORBIDDEN_ORIGIN`).
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    ChangesOff:
+      description: The request came from a web page (`FORBIDDEN_ORIGIN`), or date changes are not allowed in Pixlixir Settings (`CHANGES_OFF`).
       content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
     NotFound:
       description: No such item or album in this account (`NOT_FOUND`).
@@ -509,5 +591,5 @@ components:
       description: No signed-in Google Photos tab is open, or none for the `account` asked for (`NO_PHOTOS_TAB`), or Pixlixir is not connected (`PIXLIXIR_NOT_CONNECTED`).
       content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
     Timeout:
-      description: Pixlixir did not answer in time (`TIMEOUT`, 60 s; 300 s for originals).
+      description: Pixlixir did not answer in time (`TIMEOUT`, 60 s; 180 s for date changes; 300 s for originals).
       content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }

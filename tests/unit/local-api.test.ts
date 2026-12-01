@@ -16,6 +16,7 @@ function libraryOf(mock: MockPhotosAdapter): ApiLibrary {
     search: (q, p) => mock.search(q, p), readItemInfo: (k) => mock.readItemInfo(k), getItem: (k) => mock.getItem(k), getItemDetails: (k) => mock.getItemDetails(k),
     listLibrary: (p, s) => mock.listLibrary({ page: p, startMs: s }), listAlbums: (p) => mock.listAlbums(p), listAlbumItems: (a, p) => mock.listAlbumItems(a, p),
     downloadOriginal: (k) => mock.downloadOriginal(k), thumbnail: (u, s) => mock.fetchThumbnail(u, s),
+    setDates: (c) => mock.setDates(c),
     downloadVideo: async () => ({ mimeType: "video/mp4", size: 6, chunks: (async function* () { yield new Uint8Array([1, 2, 3]); yield new Uint8Array([4, 5, 6]); })() }),
   };
 }
@@ -31,7 +32,8 @@ function setup(accounts: AccountRef[] = [ME]) {
   mock.details.set("AF1QipKEY10000000", { description: "Beach", albums: [{ mediaKey: "AF1QipALBUM0000000", title: "Summer", shared: false }], location: { latitude: 32.1, longitude: 34.8 }, camera: { make: "Canon", model: "EOS" } });
   const directory: AccountDirectory = { accounts: async () => accounts, library: () => libraryOf(mock) };
   const noWait = () => new SearchGate(Date.now, async () => {});
-  return { mock, api: new LocalApiService(directory, { pixlixir: "0.3.0", helper: () => "0.3.0" }, noWait) };
+  const policy = { allow: true, changesAllowed: async () => policy.allow };
+  return { mock, policy, api: new LocalApiService(directory, { pixlixir: "0.3.0", helper: () => "0.3.0" }, policy, noWait) };
 }
 
 const body = async (p: Promise<{ kind: string; body?: unknown }>) => ((await p) as { body: Record<string, unknown> }).body;
@@ -99,7 +101,67 @@ describe("Local API", () => {
     await expect(two.handle({ op: "items.get", params: { mediaKey: "AF1QipKEY10000000" } })).rejects.toMatchObject({ code: "ACCOUNT_REQUIRED", details: { accounts: ["me@example.com", "other@example.com"] } });
     expect(await body(two.handle({ op: "items.get", params: { mediaKey: "AF1QipKEY10000000", account: "ME@example.com" } }))).toMatchObject({ fileName: "IMG_1234.jpg" });
     await expect(setup([]).api.handle({ op: "albums.list", params: {} })).rejects.toMatchObject({ code: "NO_PHOTOS_TAB" });
-    expect(await body(setup([]).api.handle({ op: "status", params: {} }))).toMatchObject({ apiVersion: "1.0.0", accounts: [] });
+    expect(await body(setup([]).api.handle({ op: "status", params: {} }))).toMatchObject({ apiVersion: "1.2.0", accounts: [] });
+  });
+});
+
+describe("Local API date changes", () => {
+  const K1 = "AF1QipKEY10000000";
+  const K2 = "AF1QipKEY20000000";
+  const dates = (items: unknown[], account?: string) => ({ op: "items.setDates", params: account ? { account } : {}, body: { items } });
+  const timeOf = async (mock: MockPhotosAdapter, k: string) => { const i = await mock.getItem(k); return ApiShapes.localTime(i.takenAtMs, i.timezoneOffsetMs); };
+
+  it("changes nothing unless the owner allows changes", async () => {
+    const { api, mock, policy } = setup();
+    policy.allow = false;
+    await expect(api.handle(dates([{ mediaKey: K1, date: "2008-04-16" }]))).rejects.toMatchObject({ code: "CHANGES_OFF" });
+    expect(await timeOf(mock, K1)).toBe("2019-07-14T09:04:00+03:00");
+  });
+
+  it("moves an item to a day keeping its time of day and offset, west of Greenwich too", async () => {
+    const { api, mock } = setup();
+    mock.addItem(photo(6, "late.jpg", { takenAtMs: Date.UTC(2019, 6, 15, 4, 30), timezoneOffsetMs: -5 * 3_600_000 }));
+    const out = await body(api.handle(dates([{ mediaKey: K1, date: "2008-04-16" }, { mediaKey: "AF1QipKEY60000000", date: "2010-01-02" }])));
+    expect(out.items).toEqual([
+      { mediaKey: K1, fileName: "IMG_1234.jpg", before: "2019-07-14T09:04:00+03:00", after: "2008-04-16T09:04:00+03:00", changed: true },
+      { mediaKey: "AF1QipKEY60000000", fileName: "late.jpg", before: "2019-07-14T23:30:00-05:00", after: "2010-01-02T23:30:00-05:00", changed: true },
+    ]);
+    expect(await timeOf(mock, K1)).toBe("2008-04-16T09:04:00+03:00");
+    expect(await timeOf(mock, "AF1QipKEY60000000")).toBe("2010-01-02T23:30:00-05:00");
+  });
+
+  it("sets an exact time with its own offset, and leaves an item already there alone", async () => {
+    const { api, mock } = setup();
+    const written: unknown[] = [];
+    const set = mock.setDates.bind(mock);
+    mock.setDates = async (c) => { written.push(...c); await set(c); };
+    const out = await body(api.handle(dates([{ mediaKey: K1, takenAt: "2010-05-01T12:00:00+02:00" }, { mediaKey: K2, date: "2019-07-14" }])));
+    expect(out.items).toMatchObject([{ after: "2010-05-01T12:00:00+02:00", changed: true }, { before: "2019-07-14T09:05:00+03:00", after: "2019-07-14T09:05:00+03:00", changed: false }]);
+    expect(written).toEqual([{ dedupKey: "dedup1", takenAtMs: Date.UTC(2010, 4, 1, 10, 0), timezoneOffsetMs: 2 * 3_600_000 }]);
+  });
+
+  it("refuses unclear changes, and an unknown item, before writing anything", async () => {
+    const { api, mock } = setup();
+    for (const items of [
+      [{ mediaKey: K1 }],
+      [{ mediaKey: K1, date: "2008-04-16", takenAt: "2008-04-16T10:00:00+03:00" }],
+      [{ mediaKey: K1, date: "16/04/2008" }],
+      [{ mediaKey: K1, date: "2021-02-30" }],
+      [{ mediaKey: K1, takenAt: "2008-04-16T10:00:00" }],
+      [{ mediaKey: K1, date: "2008-04-16" }, { mediaKey: K1, date: "2009-04-16" }],
+      [],
+      Array.from({ length: 101 }, (_, n) => ({ mediaKey: `AF1QipMANY${String(n).padStart(8, "0")}`, date: "2008-04-16" })),
+    ]) {
+      await expect(api.handle(dates(items)), JSON.stringify(items).slice(0, 80)).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    }
+    await expect(api.handle(dates([{ mediaKey: K1, date: "2008-04-16" }, { mediaKey: "AF1QipNOSUCH0000", date: "2008-04-16" }]))).rejects.toMatchObject({ code: "NOT_FOUND", details: { mediaKey: "AF1QipNOSUCH0000" } });
+    expect(await timeOf(mock, K1)).toBe("2019-07-14T09:04:00+03:00");
+  });
+
+  it("says so, and which were changed, when a date does not stick", async () => {
+    const { api, mock } = setup();
+    mock.setDates = async () => {};
+    await expect(api.handle(dates([{ mediaKey: K1, date: "2008-04-16" }]))).rejects.toMatchObject({ code: "GOOGLE_ERROR", details: { changed: [] } });
   });
 });
 

@@ -1,12 +1,13 @@
 /**
  * The Local API's operations (docs/api/openapi.yaml, ADR-0012). The helper passes each HTTP request
  * on as an operation name with its parameters as strings; everything is checked here, so the helper
- * holds no rules. Read-only: only reading operations exist.
+ * holds no rules. It reads, except for date changes, which the owner must allow in Settings.
  */
 
 import { z } from "zod";
-import type { AccountRef, AlbumRef, ItemDetails, ItemFileInfo, LibraryItem, MediaItemInfo, Page } from "../../domain/types.js";
+import type { AccountRef, AlbumRef, DateChange, ItemDetails, ItemFileInfo, LibraryItem, MediaItemInfo, Page } from "../../domain/types.js";
 import { API_VERSION, ApiError, ApiShapes, type ApiLibraryItem } from "./api-types.js";
+import { DateChanger } from "./date-changes.js";
 import { FileNameFinder, SearchGate, type SearchSource } from "./file-name-finder.js";
 
 /** A file to send in pieces; `size` is null when not known in advance. */
@@ -28,6 +29,13 @@ export interface ApiLibrary extends SearchSource {
   /** A video's original file, read by Pixlixir itself: Google serves it from a host the page cannot read. */
   downloadVideo(baseUrl: string): Promise<FileBody>;
   thumbnail(baseUrl: string, maxSide: number): Promise<{ bytes: Uint8Array; mimeType: string }>;
+  /** Writes capture dates in place (by dedup key). */
+  setDates(changes: DateChange[]): Promise<void>;
+}
+
+/** What the owner allows beyond reading. */
+export interface ApiPolicy {
+  changesAllowed(): Promise<boolean>;
 }
 
 /** The accounts open in Google Photos tabs, and each one's library. */
@@ -66,6 +74,8 @@ const Token = z.string().min(1).max(4096).optional();
 const Account = z.string().email().optional();
 const Time = z.string().datetime({ offset: true }).optional();
 const MediaType = z.enum(["all", "photo", "video"]).optional().transform((v) => v ?? "all");
+const DateItem = z.union([z.object({ mediaKey: Key, date: z.iso.date() }).strict(), z.object({ mediaKey: Key, takenAt: z.iso.datetime({ offset: true }) }).strict()]);
+const DateItems = z.array(DateItem).min(1).max(DateChanger.MAX_ITEMS).refine((xs) => new Set(xs.map((x) => x.mediaKey)).size === xs.length, "each mediaKey once");
 const Int = (min: number, max: number, fallback: number) => z.string().regex(/^\d+$/, "a whole number").transform(Number).pipe(z.number().int().min(min).max(max)).optional().transform((v) => v ?? fallback);
 
 export const ApiRequest = z.discriminatedUnion("op", [
@@ -78,6 +88,7 @@ export const ApiRequest = z.discriminatedUnion("op", [
   z.object({ op: z.literal("library.list"), params: z.object({ before: Time, after: Time, mediaType: MediaType, limit: Int(1, 500, 100), pageToken: Token, account: Account }).strict() }),
   z.object({ op: z.literal("albums.list"), params: z.object({ pageToken: Token, account: Account }).strict() }),
   z.object({ op: z.literal("albums.items"), params: z.object({ albumKey: Key, pageToken: Token, account: Account }).strict() }),
+  z.object({ op: z.literal("items.setDates"), params: z.object({ account: Account }).strict(), body: z.object({ items: DateItems }).strict() }),
 ]);
 export type ApiRequest = z.infer<typeof ApiRequest>;
 
@@ -96,7 +107,7 @@ export class LocalApiService {
 
   readonly #gates = new Map<string, SearchGate>();
 
-  constructor(private readonly directory: AccountDirectory, private readonly versions: { pixlixir: string; helper: () => string | null }, private readonly newGate: () => SearchGate = () => new SearchGate()) {}
+  constructor(private readonly directory: AccountDirectory, private readonly versions: { pixlixir: string; helper: () => string | null }, private readonly policy: ApiPolicy, private readonly newGate: () => SearchGate = () => new SearchGate()) {}
 
   /** Answers one request, or throws an ApiError. */
   async handle(raw: unknown): Promise<ApiResult> {
@@ -106,6 +117,9 @@ export class LocalApiService {
       throw new ApiError("BAD_REQUEST", "Invalid request: " + parsed.error.issues.slice(0, 3).map((i) => `${i.path.slice(1).join(".") || "op"}: ${i.message}`).join("; "), {});
     }
     const req = parsed.data;
+    if (req.op === "items.setDates" && !(await this.policy.changesAllowed())) {
+      throw new ApiError("CHANGES_OFF", "Date changes are not allowed. In Pixlixir Settings > Local API, tick Allow date changes.");
+    }
     if (req.op === "status") {
       const accounts = await this.directory.accounts();
       return LocalApiService.json({ apiVersion: API_VERSION, pixlixirVersion: this.versions.pixlixir, helperVersion: this.versions.helper(), accounts: accounts.map((a) => a.email) });
@@ -167,6 +181,8 @@ export class LocalApiService {
         const page = await lib.listAlbumItems(req.params.albumKey, req.params.pageToken ?? null);
         return LocalApiService.json({ items: await this.withFiles(account, lib, page.items), nextPageToken: page.next });
       }
+      case "items.setDates":
+        return LocalApiService.json(await new DateChanger(lib).apply(req.body.items));
     }
   }
 

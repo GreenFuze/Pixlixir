@@ -376,7 +376,7 @@ function LocalApi() {
   return (
     <section class="card">
       <div class="list-head">
-        <strong title="Lets programs on this computer read your Google Photos through Pixlixir: find by file name, details, originals, albums. Read-only. Needs a Google Photos tab open">Local API</strong>
+        <strong title="Lets programs on this computer read your Google Photos through Pixlixir: find by file name, details, originals, albums; and change capture dates if allowed below. Needs a Google Photos tab open">Local API</strong>
         <span class="row">
           {api && <span class={`pill ${state === "running" ? "ok" : state === "failed" ? "warn" : ""}`} title={api.problem?.message ?? (state === "running" ? `${api.served} requests answered` : "")}>{api.problem && state === "failed" ? api.problem.message : API_STATE_LABEL[state]}</span>}
           <label class="opt" title="On: Chrome starts the helper. Off: it stops"><input type="checkbox" aria-label="Local API" checked={api?.config.enabled ?? false} disabled={!api} onChange={(e) => toggle((e.target as HTMLInputElement).checked)} />On</label>
@@ -396,6 +396,9 @@ function LocalApi() {
             <code>{"•".repeat(16)}</code>
             <button class="btn small" onClick={() => void navigator.clipboard.writeText(api.config.key).then(() => setCopied(true))}>{copied ? "Copied" : "Copy"}</button>
             <button class="btn small" title="Make a new key. The old one stops working at once" onClick={() => { setCopied(false); void act(() => Messenger.toBackground({ type: "api.newKey" })); }}>New key</button>
+          </li>
+          <li>
+            <label class="opt" title="Programs with the key may change photos' capture dates (in place: albums and sharing stay). Off: the API only reads"><input type="checkbox" aria-label="Allow date changes" checked={api.config.allowChanges} onChange={(e) => void act(() => Messenger.toBackground({ type: "api.setAllowChanges", allow: (e.target as HTMLInputElement).checked }))} />Allow date changes</label>
           </li>
         </ul>
       )}

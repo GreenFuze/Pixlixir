@@ -70,6 +70,7 @@ export const PageToBackground = z.discriminatedUnion("type", [
   z.object({ type: z.literal("api.setEnabled"), enabled: z.boolean() }),
   z.object({ type: z.literal("api.setPort"), port: z.number().int().min(1024).max(65535) }),
   z.object({ type: z.literal("api.newKey") }),
+  z.object({ type: z.literal("api.setAllowChanges"), allow: z.boolean() }),
 ]);
 export type PageToBackground = z.infer<typeof PageToBackground>;
 
@@ -143,6 +144,7 @@ export interface ReplyMap {
   "api.setEnabled": ApiState;
   "api.setPort": ApiState;
   "api.newKey": ApiState;
+  "api.setAllowChanges": ApiState;
   "photos.getItem": MediaItemInfo;
   "photos.downloadOriginal": { bytesBase64: string; mimeType: string };
   "photos.uploadPhoto": CreatedMediaItem;
